@@ -52,6 +52,18 @@ Input checks: at start the input is checked and problematic cases are printed
 (Nt = 0 or < 0 is FATAL, Npp_t < 0 or > Nt by more than 3 sigma, p not in (0, 1], prompt_ratio inconsistent with Npp_t,
 duplicated names, ...): WARNING = fit run anyway, FATAL = fit not run.
 
+Plots (third argument = plot directory, "" = no plots):
+
+    root -l -b -q 'likelihood.cxx+("test/test_Npp_t.json", "fit_likelihood.json", "plots_likelihood")'
+
+    scan_<f>.png          1D profile scan of each f, likelihood and chi2
+    scanAll_<stat>.png    all the 1D profile scans on the same canvas
+    scan2D_<stat>_<f>.png 2D profile scans, 68% CL contours (Delta = 2.30) of <f> (y axis) vs each other f (x axis, one colour each),
+                          all the other parameters profiled (as fig. 9 of arXiv:2108.03199)
+    summary_f_<e/mu>.png  f vs bin
+
+NB: the 2D scans use npoints2D x npoints2D points per pair of f (last argument, default 15, 0 = no 2D scans).
+
 "truth" (f, p, and Npp, Npf, Nfp, Nff per category) is optional, only for toys: without it (real data) no truth in output and plots.
 
 NB: requires nlohmann/json.

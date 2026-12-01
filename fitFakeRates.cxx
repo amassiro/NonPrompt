@@ -41,6 +41,9 @@
 #include "Math/IFunction.h"
 #include "TGraph.h"
 #include "TGraphAsymmErrors.h"
+#include "TMultiGraph.h"
+#include "TH2F.h"
+#include "TMarker.h"
 #include "TCanvas.h"
 #include "TLegend.h"
 #include "TLine.h"
@@ -252,6 +255,56 @@ double findCrossing(const std::vector<double>& vals, const std::vector<double>& 
 }
 
 
+//---- 2D profile scan of the parameters (iX, iY) on a grid, all the others profiled: nll[ix][iy]
+// warm start: the row closest to the best fit first, from the best fit outwards,
+// then each other row starting from the fits of the previous row
+std::vector<std::vector<double> > profileScan2D(const FakeNLL& fcn, const std::vector<std::string>& names, const FitOut& best, int nF,
+                                                int iX, const std::vector<double>& xVals, int iY, const std::vector<double>& yVals) {
+  int nx = xVals.size();
+  int ny = yVals.size();
+  std::vector<std::vector<double> > nll(nx, std::vector<double>(ny));
+  std::vector<std::vector<std::vector<double> > > xFit(nx, std::vector<std::vector<double> >(ny));
+  auto closest = [](const std::vector<double>& v, double x) {
+    int i0 = 0;
+    for (int i = 0; i < (int) v.size(); i++) if (std::fabs(v[i] - x) < std::fabs(v[i0] - x)) i0 = i;
+    return i0;
+  };
+  int ix0 = closest(xVals, best.x[iX]);
+  int iy0 = closest(yVals, best.x[iY]);
+  for (int dirY : {+1, -1}) {
+    for (int iy = (dirY > 0 ? iy0 : iy0 - 1); iy >= 0 && iy < ny; iy += dirY) {
+      for (int dirX : {+1, -1}) {
+        for (int ix = (dirX > 0 ? ix0 : ix0 - 1); ix >= 0 && ix < nx; ix += dirX) {
+          std::vector<double> xStart = best.x;
+          if (iy != iy0) xStart = xFit[ix][iy - dirY];
+          else if (ix != ix0) xStart = xFit[ix - dirX][iy];
+          std::map<int, double> fixed = {{iX, xVals[ix]}, {iY, yVals[iy]}};
+          FitOut fit = runFit(fcn, names, xStart, nF, fixed, 0, false);
+          nll[ix][iy] = fit.fmin;
+          xFit[ix][iy] = fit.x;
+        }
+      }
+    }
+  }
+  return nll;
+}
+
+
+//---- "f_e_cat0" -> "f_{e} bin 0", "f_mu_cat1" -> "f_{#mu} bin 1" (other names unchanged)
+std::string prettyName(const std::string& name) {
+  for (std::string flavour : {"e", "mu"}) {
+    std::string prefix = "f_" + flavour + "_cat";
+    if (name.compare(0, prefix.size(), prefix) == 0) {
+      return "f_{" + std::string(flavour == "e" ? "e" : "#mu") + "} bin " + name.substr(prefix.size());
+    }
+  }
+  return name;
+}
+
+const int plotColors[12] = {kBlue, kRed, kGreen + 2, kMagenta, kOrange + 7, kCyan + 2,
+                            kViolet - 1, kGray + 2, kAzure + 7, kPink + 9, kSpring - 6, kYellow + 3};
+
+
 //---- read the input json: f names (first nF entries of names), categories, truth (toys only)
 bool readInput(std::string input, std::vector<std::string>& names, std::vector<Category>& cats,
                std::map<std::string, double>& truth) {
@@ -405,7 +458,7 @@ std::vector<double> startValues(const FakeNLL& fcn, const std::vector<Category>&
 
 
 void fitFakeRates(std::string input = "toy.json", std::string output = "fitResults.json", std::string plotDir = "plots",
-                  bool nff0 = false, double ewkUnc = 0., int npoints = 31, std::string stats = "both") {
+                  bool nff0 = false, double ewkUnc = 0., int npoints = 31, std::string stats = "both", int npoints2D = 15) {
 
   gROOT->SetBatch(true);
   gStyle->SetOptStat(0);
@@ -445,6 +498,14 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
   // scans[stat][ipar] = (values, delta)
   std::map<std::string, std::vector<std::pair<std::vector<double>, std::vector<double> > > > scans;
   std::map<std::string, std::vector<double> > bestVal, errLo, errHi;
+  // scans2D[stat][(iX, iY)] = Delta on the grid, iX < iY (only with plots)
+  std::map<std::string, std::map<std::pair<int, int>, TH2F*> > scans2D;
+  std::map<std::string, std::vector<double> > bestFit;   // best fit point of the f (2D plots)
+  bool do2D = plotDir != "" && npoints > 0 && npoints2D > 0;
+  if (do2D && npoints2D < 5) {
+    std::cout << "   WARNING npoints2D = " << npoints2D << " too small, set to 5" << std::endl;
+    npoints2D = 5;
+  }
 
   for (auto& stat : statList) {
     FakeNLL fcn(&cats, nF, nff0, ewkUnc, stat == "chi2");
@@ -533,6 +594,41 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
       if (truth.count(names[iF])) results[stat]["f"][names[iF]]["truth"] = truth[names[iF]];
     }
 
+    //---- 2D profile scans of each pair of f (only for the plots)
+    bestFit[stat].assign(best.x.begin(), best.x.begin() + nF);
+    if (do2D) {
+      // grid: central value -3 / +3 sigma (scan errors, hesse if the crossing was not found)
+      std::vector<std::vector<double> > grid(nF);
+      for (int iF = 0; iF < nF; iF++) {
+        double eLo = errLo[stat][iF] > 0 ? errLo[stat][iF] : best.err[iF];
+        double eHi = errHi[stat][iF] > 0 ? errHi[stat][iF] : best.err[iF];
+        if (!(eLo > 0 && std::isfinite(eLo))) eLo = 0.02;
+        if (!(eHi > 0 && std::isfinite(eHi))) eHi = 0.02;
+        double lo = std::max(1e-4, bestVal[stat][iF] - 3. * eLo);
+        double hi = std::min(0.999, bestVal[stat][iF] + 3. * eHi);
+        for (int ip = 0; ip < npoints2D; ip++) grid[iF].push_back(lo + (hi - lo) * ip / (npoints2D - 1));
+      }
+      for (int iX = 0; iX < nF; iX++) {
+        for (int iY = iX + 1; iY < nF; iY++) {
+          std::cout << " [" << stat << "] 2D scan " << names[iX] << " vs " << names[iY] << " (" << npoints2D << " x " << npoints2D << ")" << std::endl;
+          std::vector<std::vector<double> > nll = profileScan2D(fcn, names, best, nF, iX, grid[iX], iY, grid[iY]);
+          double nllMin = best.fmin;
+          for (auto& row : nll) for (double v : row) nllMin = std::min(nllMin, v);
+          // bin centres = grid points
+          double dx = grid[iX][1] - grid[iX][0];
+          double dy = grid[iY][1] - grid[iY][0];
+          TH2F* h = new TH2F(("h2_" + stat + "_" + names[iX] + "_" + names[iY]).c_str(), "",
+                             npoints2D, grid[iX].front() - dx / 2., grid[iX].back() + dx / 2.,
+                             npoints2D, grid[iY].front() - dy / 2., grid[iY].back() + dy / 2.);
+          h->SetDirectory(0);
+          for (int ix = 0; ix < npoints2D; ix++) {
+            for (int iy = 0; iy < npoints2D; iy++) h->SetBinContent(ix + 1, iy + 1, nll[ix][iy] - nllMin);
+          }
+          scans2D[stat][std::make_pair(iX, iY)] = h;
+        }
+      }
+    }
+
     //---- print
     std::cout << std::endl << " [" << stat << "] results (errors from profile scan, -1 = crossing not found)" << std::endl;
     std::cout << std::setw(16) << "parameter" << std::setw(10) << "best" << std::setw(10) << "-err" << std::setw(10) << "+err"
@@ -609,6 +705,144 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     cc->SaveAs((plotDir + "/scan_" + names[iF] + ".png").c_str());
     delete cc;
     delete frame;
+  }
+
+  // all the 1D profile scans on the same canvas, one per statistic
+  for (auto& stat : statList) {
+    TCanvas* cc = new TCanvas("cc", "", 900, 600);
+    cc->SetRightMargin(0.25);
+    TMultiGraph* mg = new TMultiGraph();
+    mg->SetTitle((";f;" + label[stat]).c_str());
+    TLegend* leg = new TLegend(0.77, 0.30, 0.98, 0.90);
+    leg->SetBorderSize(1);
+    leg->SetFillColor(kWhite);
+    leg->SetTextSize(0.04);
+    leg->SetHeader(stat == "lik" ? "likelihood" : "#chi^{2}");
+    std::vector<TMarker*> truthMarkers;
+    double xminPlot = 1e9;
+    double xmaxPlot = -1e9;
+    for (int iF = 0; iF < nF; iF++) {
+      auto& sc = scans[stat][iF];
+      TGraph* gr = new TGraph(sc.first.size(), &sc.first[0], &sc.second[0]);
+      int col = plotColors[iF % 12];
+      gr->SetLineColor(col);
+      gr->SetMarkerColor(col);
+      gr->SetLineWidth(2);
+      gr->SetMarkerStyle(20);
+      gr->SetMarkerSize(0.5);
+      mg->Add(gr, "LP");
+      leg->AddEntry(gr, prettyName(names[iF]).c_str(), "lp");
+      xminPlot = std::min(xminPlot, sc.first.front());
+      xmaxPlot = std::max(xmaxPlot, sc.first.back());
+      if (truth.count(names[iF])) {
+        TMarker* m = new TMarker(truth[names[iF]], 0.1, 29);
+        m->SetMarkerColor(col);
+        m->SetMarkerSize(2);
+        truthMarkers.push_back(m);
+      }
+    }
+    mg->SetMinimum(0.);
+    mg->SetMaximum(4.);
+    mg->Draw("A");
+    TLine* l1 = new TLine(mg->GetXaxis()->GetXmin(), 1., mg->GetXaxis()->GetXmax(), 1.);
+    l1->SetLineStyle(2);
+    l1->Draw();
+    for (auto m : truthMarkers) m->Draw();
+    if (truthMarkers.size()) {
+      TMarker* mLeg = new TMarker(0., 0., 29);
+      mLeg->SetMarkerColor(kBlack);
+      mLeg->SetMarkerSize(2);
+      leg->AddEntry(mLeg, "truth", "p");
+    }
+    leg->Draw();
+    cc->SaveAs((plotDir + "/scanAll_" + stat + ".png").c_str());
+    delete cc;
+  }
+
+  // 2D profile scans, as fig. 9 of arXiv:2108.03199: one canvas per f on the y axis,
+  // 68% CL contour (Delta = 2.30) with each other f on the x axis, one colour per x parameter
+  for (auto& stat : statList) {
+    if (scans2D[stat].size() == 0) continue;
+    for (int iY = 0; iY < nF; iY++) {
+      std::vector<TH2F*> hists;
+      std::vector<int> xPar;
+      double xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
+      for (int iX = 0; iX < nF; iX++) {
+        if (iX == iY) continue;
+        TH2F* h = 0;
+        if (iX < iY) h = (TH2F*) scans2D[stat][std::make_pair(iX, iY)]->Clone();
+        else {
+          // stored as (iY, iX): transpose
+          TH2F* hs = scans2D[stat][std::make_pair(iY, iX)];
+          h = new TH2F("", "", hs->GetNbinsY(), hs->GetYaxis()->GetXmin(), hs->GetYaxis()->GetXmax(),
+                       hs->GetNbinsX(), hs->GetXaxis()->GetXmin(), hs->GetXaxis()->GetXmax());
+          for (int bx = 1; bx <= hs->GetNbinsX(); bx++) {
+            for (int by = 1; by <= hs->GetNbinsY(); by++) h->SetBinContent(by, bx, hs->GetBinContent(bx, by));
+          }
+        }
+        h->SetName(("h2plot_" + std::to_string(iX)).c_str());
+        h->SetDirectory(0);
+        hists.push_back(h);
+        xPar.push_back(iX);
+        xmin = std::min(xmin, h->GetXaxis()->GetXmin());
+        xmax = std::max(xmax, h->GetXaxis()->GetXmax());
+        ymin = std::min(ymin, h->GetYaxis()->GetXmin());
+        ymax = std::max(ymax, h->GetYaxis()->GetXmax());
+      }
+
+      TCanvas* cc = new TCanvas("cc", "", 900, 700);
+      cc->SetRightMargin(0.25);
+      cc->SetLeftMargin(0.13);
+      TH2F* frame = new TH2F("frame2D", (";f (x parameter: see legend);" + prettyName(names[iY])).c_str(), 100, xmin, xmax, 100, ymin, ymax);
+      frame->SetDirectory(0);
+      frame->GetYaxis()->SetTitleOffset(1.3);
+      frame->Draw("axis");
+
+      TLegend* leg = new TLegend(0.77, 0.30, 0.98, 0.90);
+      leg->SetBorderSize(1);
+      leg->SetFillColor(kWhite);
+      leg->SetTextSize(0.035);
+      leg->SetHeader((std::string(stat == "lik" ? "likelihood" : "#chi^{2}") + ", 68% CL").c_str());
+      bool anyTruth = false;
+      for (unsigned int ih = 0; ih < hists.size(); ih++) {
+        int iX = xPar[ih];
+        int col = plotColors[iX % 12];
+        double levels[1] = {2.30};
+        hists[ih]->SetContour(1, levels);
+        hists[ih]->SetLineColor(col);
+        hists[ih]->SetLineWidth(2);
+        hists[ih]->Draw("cont3 same");
+
+        TMarker* mBest = new TMarker(bestFit[stat][iX], bestFit[stat][iY], 20);
+        mBest->SetMarkerColor(col);
+        mBest->Draw();
+        if (truth.count(names[iX]) && truth.count(names[iY])) {
+          TMarker* mTruth = new TMarker(truth[names[iX]], truth[names[iY]], 29);
+          mTruth->SetMarkerColor(col);
+          mTruth->SetMarkerSize(2);
+          mTruth->Draw();
+          anyTruth = true;
+        }
+
+        // legend entry: contour line + best fit marker
+        TGraph* gLeg = new TGraph();
+        gLeg->SetLineColor(col);
+        gLeg->SetLineWidth(2);
+        gLeg->SetMarkerColor(col);
+        gLeg->SetMarkerStyle(20);
+        leg->AddEntry(gLeg, prettyName(names[iX]).c_str(), "lp");
+      }
+      if (anyTruth) {
+        TMarker* mLeg = new TMarker(0., 0., 29);
+        mLeg->SetMarkerSize(2);
+        leg->AddEntry(mLeg, "truth", "p");
+      }
+      leg->Draw();
+      cc->SaveAs((plotDir + "/scan2D_" + stat + "_" + names[iY] + ".png").c_str());
+      delete cc;
+      delete frame;
+      for (auto h : hists) delete h;
+    }
   }
 
   // summary per flavour: f vs bin
