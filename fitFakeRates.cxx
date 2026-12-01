@@ -66,7 +66,7 @@ struct Category {
   double Eerr2[4];   // its uncertainty^2 (Npp_err_t00, ..., 0 if not given)
   double pa;         // prompt ratio leg1
   double pb;         // prompt ratio leg2
-  double scale;      // nuisances are fitted as N / scale
+  double scale;      // N_loose = sum of the 4 patterns: nuisances are fitted as N / scale
 };
 
 const int sxFit[4] = {0, 0, 1, 1};
@@ -299,7 +299,7 @@ void readInput(std::string input, std::vector<std::string>& names, std::vector<C
       double Npp = jc["Npp"].get<double>();
       for (int iCell = 0; iCell < 4; iCell++) cat.E[iCell] = Npp * qFit(sxFit[iCell], cat.pa) * qFit(syFit[iCell], cat.pb);
     }
-    cat.scale = std::max(ntot, 1.);
+    cat.scale = ntot;
     cats.push_back(cat);
   }
 
