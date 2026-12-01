@@ -58,6 +58,8 @@
 #include <cmath>
 #include <vector>
 #include <map>
+#include <tuple>
+#include <algorithm>
 #include <string>
 #include <memory>
 #include <algorithm>
@@ -301,8 +303,24 @@ std::string prettyName(const std::string& name) {
   return name;
 }
 
-const int plotColors[12] = {kBlue, kRed, kGreen + 2, kMagenta, kOrange + 7, kCyan + 2,
-                            kViolet - 1, kGray + 2, kAzure + 7, kPink + 9, kSpring - 6, kYellow + 3};
+//---- order of the f in the plots and legends: muons, then electrons, each by bin (others at the end)
+std::vector<int> plotOrder(const std::vector<std::string>& names, int nF) {
+  auto key = [&](int iF) {
+    const std::string& name = names[iF];
+    int flavour = 2;
+    int bin = 0;
+    if (name.compare(0, 8, "f_mu_cat") == 0) { flavour = 0; bin = std::atoi(name.substr(8).c_str()); }
+    else if (name.compare(0, 7, "f_e_cat") == 0) { flavour = 1; bin = std::atoi(name.substr(7).c_str()); }
+    return std::make_tuple(flavour, bin, name);
+  };
+  std::vector<int> idx(nF);
+  for (int iF = 0; iF < nF; iF++) idx[iF] = iF;
+  std::sort(idx.begin(), idx.end(), [&](int a, int b) { return key(a) < key(b); });
+  return idx;
+}
+
+const int plotColors[16] = {kBlue, kRed, kGreen + 2, kMagenta, kOrange + 7, kCyan + 2, kViolet - 1, kGray + 2,
+                            kAzure + 7, kPink + 9, kSpring - 6, kYellow + 3, kBlack, kOrange + 3, kTeal + 3, kRed - 7};
 
 
 //---- read the input json: f names (first nF entries of names), categories, truth (toys only)
@@ -707,6 +725,11 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     delete frame;
   }
 
+  // f in the order of the legends, same colour for the same f in all the plots
+  std::vector<int> order = plotOrder(names, nF);
+  std::vector<int> fColor(nF);
+  for (int io = 0; io < nF; io++) fColor[order[io]] = plotColors[io % 16];
+
   // all the 1D profile scans on the same canvas, one per statistic
   for (auto& stat : statList) {
     TCanvas* cc = new TCanvas("cc", "", 900, 600);
@@ -721,10 +744,10 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     std::vector<TMarker*> truthMarkers;
     double xminPlot = 1e9;
     double xmaxPlot = -1e9;
-    for (int iF = 0; iF < nF; iF++) {
+    for (int iF : order) {
       auto& sc = scans[stat][iF];
       TGraph* gr = new TGraph(sc.first.size(), &sc.first[0], &sc.second[0]);
-      int col = plotColors[iF % 12];
+      int col = fColor[iF];
       gr->SetLineColor(col);
       gr->SetMarkerColor(col);
       gr->SetLineWidth(2);
@@ -759,16 +782,17 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     delete cc;
   }
 
-  // 2D profile scans, as fig. 9 of arXiv:2108.03199: one canvas per f on the y axis,
-  // 68% CL contour (Delta = 2.30) with each other f on the x axis, one colour per x parameter
+  // 2D profile scans, all the pairs of f on the same canvas (one per statistic), as fig. 9 of arXiv:2108.03199:
+  // 68% CL contour (Delta = 2.30), all the other parameters profiled; x = first f of the pair in the legend order
   for (auto& stat : statList) {
     if (scans2D[stat].size() == 0) continue;
-    for (int iY = 0; iY < nF; iY++) {
-      std::vector<TH2F*> hists;
-      std::vector<int> xPar;
-      double xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
-      for (int iX = 0; iX < nF; iX++) {
-        if (iX == iY) continue;
+    std::vector<TH2F*> hists;
+    std::vector<std::pair<int, int> > pairs;   // (x, y)
+    double xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
+    for (int io = 0; io < nF; io++) {
+      for (int jo = io + 1; jo < nF; jo++) {
+        int iX = order[io];
+        int iY = order[jo];
         TH2F* h = 0;
         if (iX < iY) h = (TH2F*) scans2D[stat][std::make_pair(iX, iY)]->Clone();
         else {
@@ -780,69 +804,69 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
             for (int by = 1; by <= hs->GetNbinsY(); by++) h->SetBinContent(by, bx, hs->GetBinContent(bx, by));
           }
         }
-        h->SetName(("h2plot_" + std::to_string(iX)).c_str());
+        h->SetName(("h2plot_" + std::to_string(hists.size())).c_str());
         h->SetDirectory(0);
         hists.push_back(h);
-        xPar.push_back(iX);
+        pairs.push_back(std::make_pair(iX, iY));
         xmin = std::min(xmin, h->GetXaxis()->GetXmin());
         xmax = std::max(xmax, h->GetXaxis()->GetXmax());
         ymin = std::min(ymin, h->GetYaxis()->GetXmin());
         ymax = std::max(ymax, h->GetYaxis()->GetXmax());
       }
-
-      TCanvas* cc = new TCanvas("cc", "", 900, 700);
-      cc->SetRightMargin(0.25);
-      cc->SetLeftMargin(0.13);
-      TH2F* frame = new TH2F("frame2D", (";f (x parameter: see legend);" + prettyName(names[iY])).c_str(), 100, xmin, xmax, 100, ymin, ymax);
-      frame->SetDirectory(0);
-      frame->GetYaxis()->SetTitleOffset(1.3);
-      frame->Draw("axis");
-
-      TLegend* leg = new TLegend(0.77, 0.30, 0.98, 0.90);
-      leg->SetBorderSize(1);
-      leg->SetFillColor(kWhite);
-      leg->SetTextSize(0.035);
-      leg->SetHeader((std::string(stat == "lik" ? "likelihood" : "#chi^{2}") + ", 68% CL").c_str());
-      bool anyTruth = false;
-      for (unsigned int ih = 0; ih < hists.size(); ih++) {
-        int iX = xPar[ih];
-        int col = plotColors[iX % 12];
-        double levels[1] = {2.30};
-        hists[ih]->SetContour(1, levels);
-        hists[ih]->SetLineColor(col);
-        hists[ih]->SetLineWidth(2);
-        hists[ih]->Draw("cont3 same");
-
-        TMarker* mBest = new TMarker(bestFit[stat][iX], bestFit[stat][iY], 20);
-        mBest->SetMarkerColor(col);
-        mBest->Draw();
-        if (truth.count(names[iX]) && truth.count(names[iY])) {
-          TMarker* mTruth = new TMarker(truth[names[iX]], truth[names[iY]], 29);
-          mTruth->SetMarkerColor(col);
-          mTruth->SetMarkerSize(2);
-          mTruth->Draw();
-          anyTruth = true;
-        }
-
-        // legend entry: contour line + best fit marker
-        TGraph* gLeg = new TGraph();
-        gLeg->SetLineColor(col);
-        gLeg->SetLineWidth(2);
-        gLeg->SetMarkerColor(col);
-        gLeg->SetMarkerStyle(20);
-        leg->AddEntry(gLeg, prettyName(names[iX]).c_str(), "lp");
-      }
-      if (anyTruth) {
-        TMarker* mLeg = new TMarker(0., 0., 29);
-        mLeg->SetMarkerSize(2);
-        leg->AddEntry(mLeg, "truth", "p");
-      }
-      leg->Draw();
-      cc->SaveAs((plotDir + "/scan2D_" + stat + "_" + names[iY] + ".png").c_str());
-      delete cc;
-      delete frame;
-      for (auto h : hists) delete h;
     }
+
+    TCanvas* cc = new TCanvas("cc", "", 1000, 700);
+    cc->SetRightMargin(0.30);
+    cc->SetLeftMargin(0.11);
+    TH2F* frame = new TH2F("frame2D", ";f (x, see legend);f (y, see legend)", 100, xmin, xmax, 100, ymin, ymax);
+    frame->SetDirectory(0);
+    frame->Draw("axis");
+
+    TLegend* leg = new TLegend(0.72, 0.10, 0.99, 0.90);
+    leg->SetBorderSize(1);
+    leg->SetFillColor(kWhite);
+    leg->SetTextSize(0.03);
+    leg->SetHeader((std::string(stat == "lik" ? "likelihood" : "#chi^{2}") + ", 68% CL:  x  vs  y").c_str());
+    bool anyTruth = false;
+    for (unsigned int ih = 0; ih < hists.size(); ih++) {
+      int iX = pairs[ih].first;
+      int iY = pairs[ih].second;
+      int col = plotColors[ih % 16];
+      double levels[1] = {2.30};
+      hists[ih]->SetContour(1, levels);
+      hists[ih]->SetLineColor(col);
+      hists[ih]->SetLineWidth(2);
+      hists[ih]->Draw("cont3 same");
+
+      TMarker* mBest = new TMarker(bestFit[stat][iX], bestFit[stat][iY], 20);
+      mBest->SetMarkerColor(col);
+      mBest->Draw();
+      if (truth.count(names[iX]) && truth.count(names[iY])) {
+        TMarker* mTruth = new TMarker(truth[names[iX]], truth[names[iY]], 29);
+        mTruth->SetMarkerColor(col);
+        mTruth->SetMarkerSize(2);
+        mTruth->Draw();
+        anyTruth = true;
+      }
+
+      // legend entry: contour line + best fit marker
+      TGraph* gLeg = new TGraph();
+      gLeg->SetLineColor(col);
+      gLeg->SetLineWidth(2);
+      gLeg->SetMarkerColor(col);
+      gLeg->SetMarkerStyle(20);
+      leg->AddEntry(gLeg, (prettyName(names[iX]) + "  vs  " + prettyName(names[iY])).c_str(), "lp");
+    }
+    if (anyTruth) {
+      TMarker* mLeg = new TMarker(0., 0., 29);
+      mLeg->SetMarkerSize(2);
+      leg->AddEntry(mLeg, "truth", "p");
+    }
+    leg->Draw();
+    cc->SaveAs((plotDir + "/scan2D_" + stat + ".png").c_str());
+    delete cc;
+    delete frame;
+    for (auto h : hists) delete h;
   }
 
   // summary per flavour: f vs bin

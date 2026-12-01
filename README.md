@@ -57,9 +57,9 @@ Plots (third argument = plot directory, "" = no plots):
     root -l -b -q 'likelihood.cxx+("test/test_Npp_t.json", "fit_likelihood.json", "plots_likelihood")'
 
     scan_<f>.png          1D profile scan of each f, likelihood and chi2
-    scanAll_<stat>.png    all the 1D profile scans on the same canvas
-    scan2D_<stat>_<f>.png 2D profile scans, 68% CL contours (Delta = 2.30) of <f> (y axis) vs each other f (x axis, one colour each),
-                          all the other parameters profiled (as fig. 9 of arXiv:2108.03199)
+    scanAll_<stat>.png    all the 1D profile scans on the same canvas (legend: muons, then electrons, by bin)
+    scan2D_<stat>.png     2D profile scans, 68% CL contours (Delta = 2.30) of all the pairs of f on the same canvas,
+                          one colour per pair, all the other parameters profiled (as fig. 9 of arXiv:2108.03199)
     summary_f_<e/mu>.png  f vs bin
 
 NB: the 2D scans use npoints2D x npoints2D points per pair of f (last argument, default 15, 0 = no 2D scans).
