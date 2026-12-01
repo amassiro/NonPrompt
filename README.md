@@ -32,4 +32,6 @@ Where:
     likelihood.cxx  Poisson, -2 ln(L/L_saturated) = 2 sum [mu - n + n ln(n/mu)]
     fitFakeRates.cxx  model, minimisation, profile scans (both statistics)
 
+"truth" (f, p, and Npp, Npf, Nfp, Nff per category) is optional, only for toys: without it (real data) no truth in output and plots.
+
 NB: requires nlohmann/json.

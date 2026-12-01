@@ -498,6 +498,7 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
 
     TLegend* leg = new TLegend(0.60, 0.70, 0.88, 0.88);
     leg->SetBorderSize(1);
+    leg->SetTextSize(0.04);
     leg->SetFillColor(kWhite);
     for (unsigned int is = 0; is < statList.size(); is++) leg->AddEntry(graphs[is], label[statList[is]].c_str(), "lp");
     if (truth.count(names[iF])) {
@@ -532,6 +533,7 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
 
     TLegend* leg = new TLegend(0.15, 0.70, 0.45, 0.88);
     leg->SetBorderSize(1);
+    leg->SetTextSize(0.04);
     leg->SetFillColor(kWhite);
 
     std::vector<TGraphAsymmErrors*> graphs;
