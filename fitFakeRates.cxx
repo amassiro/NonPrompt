@@ -11,24 +11,24 @@
 //
 // model, for a category with leg1 (bin a) and leg2 (bin b), x/y = 1 if leg1/leg2 is tight:
 //
-//   mu_xy = k * ewk_xy + Npf q(x,p_a) q(y,f_b) + Nfp q(x,f_a) q(y,p_b) + Nff q(x,f_a) q(y,f_b)
+//   mu_xy = k * Npp_xy + Npf q(x,p_a) q(y,f_b) + Nfp q(x,f_a) q(y,p_b) + Nff q(x,f_a) q(y,f_b)
 //   q(1,r) = r , q(0,r) = 1 - r
 //
 // f_a, f_b: shared among all categories (parameters of interest)
 // Npf, Nfp, Nff: free per category (nuisances, >= 0)
-// ewk_xy: prompt-prompt component per category, three input formats:
+// Npp_xy: prompt-prompt component per category, three input formats:
 //   "Npp_t00", "Npp_t01", "Npp_t10", "Npp_t11"  (known per tight pattern, e.g. from MC)
 //   "ewk": {"Nt00", "Nt01", "Nt10", "Nt11"}     (same, old format)
-//   "Npp" + top level "prompt_ratio": {lepton: p}  -> ewk_xy = Npp q(x,p_a) q(y,p_b)   (eq. 17)
-// p_a, p_b: from the ewk input itself, p1 = (ewk10 + ewk11) / sum(ewk), unless "prompt_ratio" is given in the json
-// k: common ewk normalisation, gaussian constraint ewkUnc (only if ewkUnc > 0)
+//   "Npp" + top level "prompt_ratio": {lepton: p}  -> Npp_xy = Npp q(x,p_a) q(y,p_b)   (eq. 17)
+// p_a, p_b: from Npp_xy itself, p_a = (Npp_10 + Npp_11) / sum(Npp), unless "prompt_ratio" is given in the json
+// k (k_ewk): common Npp normalisation, gaussian constraint ewkUnc (only if ewkUnc > 0)
 //
 // statistics: the 4 patterns are disjoint subsets of the loose-loose events (tight is a subset of loose),
 // so they are independent Poisson = Poisson(N_loose) x multinomial, whose probabilities are
 // the products of the per-leg binomial tight/loose probabilities above.
 //   lik:  -2 ln(L/L_saturated) = 2 sum [mu - n + n ln(n/mu)]
-//   chi2: sum (n - mu)^2 / (n + ewk_err^2)   (Neyman, n -> 1 if n = 0)
-// ewk_err (optional, "Npp_err_t00", ... or old "ewk_err": {"Nt00", ...}): uncertainty on ewk_xy, uncorrelated among cells,
+//   chi2: sum (n - mu)^2 / (max(n, 1) + Npp_err^2)   (Neyman)
+// Npp_err (optional, "Npp_err_t00", ... or old "ewk_err": {"Nt00", ...}): uncertainty on Npp_xy, uncorrelated among cells,
 //   chi2: in quadrature in the denominator;
 //   lik:  additive gaussian nuisance per cell, profiled analytically (no extra fit parameters)
 // both have errordef 1: intervals from profile scans at Delta = 1
@@ -60,103 +60,108 @@
 
 struct Category {
   std::string name;
-  int ia;            // index of f of leg1
-  int ib;            // index of f of leg2
-  double n[4];       // data:  Nt00, Nt01, Nt10, Nt11
-  double E[4];       // known prompt-prompt component per tight pattern (Npp_t00, ...)
-  double Eerr2[4];   // its uncertainty^2 (Npp_err_t00, ..., 0 if not given)
-  double pa;         // prompt ratio leg1
-  double pb;         // prompt ratio leg2
-  double scale;      // N_loose = sum of the 4 patterns: nuisances are fitted as N / scale
+  int iFa;            // index of f of leg1 (bin a)
+  int iFb;            // index of f of leg2 (bin b)
+  double Nt[4];       // data: Nt00, Nt01, Nt10, Nt11
+  double Npp[4];      // known prompt-prompt component per tight pattern (Npp_t00, ...)
+  double NppErr2[4];  // its uncertainty^2 (Npp_err_t00, ..., 0 if not given)
+  double pa;          // prompt ratio leg1
+  double pb;          // prompt ratio leg2
+  double Nloose;      // N_loose = sum of the 4 patterns: nuisances are fitted as N / N_loose
 };
 
-const int sxFit[4] = {0, 0, 1, 1};
-const int syFit[4] = {0, 1, 0, 1};
+// tight pattern of leg1 / leg2 for the cells 00, 01, 10, 11
+const int tightA[4] = {0, 0, 1, 1};
+const int tightB[4] = {0, 1, 0, 1};
 
-inline double qFit(int t, double r) { return t == 1 ? r : 1. - r; }
-inline double dqFit(int t) { return t == 1 ? 1. : -1.; }
+// q(1,r) = r, q(0,r) = 1 - r and its derivative wrt r
+inline double qLeg(int tight, double r) { return tight == 1 ? r : 1. - r; }
+inline double dqLeg(int tight) { return tight == 1 ? 1. : -1.; }
 
 
 //---- -2lnL or chi2 with analytic gradient
 class FakeNLL : public ROOT::Math::IGradientFunctionMultiDim {
  public:
+  // parameters: nF f, then Npf, Nfp, (Nff) per category, then k_ewk (only if ewkUnc > 0)
   FakeNLL(const std::vector<Category>* cats, int nF, bool nff0, double ewkUnc, bool useChi2) :
     _cats(cats), _nF(nF), _nff0(nff0), _ewkUnc(ewkUnc), _useChi2(useChi2) {
-    _nC = cats->size();
-    _nPar = _nF + (_nff0 ? 2 : 3) * _nC + (_ewkUnc > 0 ? 1 : 0);
+    _nCat = cats->size();
+    _nPar = _nF + (_nff0 ? 2 : 3) * _nCat + (_ewkUnc > 0 ? 1 : 0);
   }
 
   ROOT::Math::IMultiGenFunction* Clone() const { return new FakeNLL(*this); }
   unsigned int NDim() const { return _nPar; }
 
-  int iPf(int c) const { return _nF + c; }
-  int iFp(int c) const { return _nF + _nC + c; }
-  int iFf(int c) const { return _nff0 ? -1 : _nF + 2 * _nC + c; }
-  int iK() const { return _ewkUnc > 0 ? _nPar - 1 : -1; }
+  // parameter index, -1 if not a parameter
+  int iNpf(int iCat) const { return _nF + iCat; }
+  int iNfp(int iCat) const { return _nF + _nCat + iCat; }
+  int iNff(int iCat) const { return _nff0 ? -1 : _nF + 2 * _nCat + iCat; }
+  int iKewk() const { return _ewkUnc > 0 ? _nPar - 1 : -1; }
 
   double evalAll(const double* x, double* grad) const {
-    double k = iK() >= 0 ? x[iK()] : 1.;
-    double L = 0.;
+    int iK = iKewk();
+    double k = iK >= 0 ? x[iK] : 1.;
+    double nll = 0.;
     if (grad) std::fill(grad, grad + _nPar, 0.);
 
-    for (int c = 0; c < _nC; c++) {
-      const Category& cat = (*_cats)[c];
-      double s = cat.scale;
-      double Npf = x[iPf(c)] * s;
-      double Nfp = x[iFp(c)] * s;
-      double Nff = _nff0 ? 0. : x[iFf(c)] * s;
-      double fa = x[cat.ia];
-      double fb = x[cat.ib];
+    for (int iCat = 0; iCat < _nCat; iCat++) {
+      const Category& cat = (*_cats)[iCat];
+      double Nloose = cat.Nloose;
+      double Npf = x[iNpf(iCat)] * Nloose;
+      double Nfp = x[iNfp(iCat)] * Nloose;
+      double Nff = _nff0 ? 0. : x[iNff(iCat)] * Nloose;
+      double fa = x[cat.iFa];
+      double fb = x[cat.iFb];
 
       for (int iCell = 0; iCell < 4; iCell++) {
-        int tx = sxFit[iCell];
-        int ty = syFit[iCell];
-        double Qpa = qFit(tx, cat.pa);
-        double Qpb = qFit(ty, cat.pb);
-        double Qfa = qFit(tx, fa);
-        double Qfb = qFit(ty, fb);
-        double mu = k * cat.E[iCell] + Npf * Qpa * Qfb + Nfp * Qfa * Qpb + Nff * Qfa * Qfb;
+        int ta = tightA[iCell];
+        int tb = tightB[iCell];
+        double qpa = qLeg(ta, cat.pa);
+        double qpb = qLeg(tb, cat.pb);
+        double qfa = qLeg(ta, fa);
+        double qfb = qLeg(tb, fb);
+        double mu = k * cat.Npp[iCell] + Npf * qpa * qfb + Nfp * qfa * qpb + Nff * qfa * qfb;
         if (mu < 1e-9) mu = 1e-9;
-        double n = cat.n[iCell];
-        double g = 0.;   // dL/dmu
+        double n = cat.Nt[iCell];
+        double dnll = 0.;   // d nll / d mu
         if (!_useChi2) {
           // uncertainty on the prompt-prompt component: additive gaussian nuisance delta per cell,
           // mu -> mu + delta, + delta^2 / sigma^2, profiled analytically:
           //   delta^2 + delta (sigma^2 + mu) + sigma^2 (mu - n) = 0
-          // gradient unchanged (dL/ddelta = 0 at the minimum)
-          double s2E = cat.Eerr2[iCell];
-          if (s2E > 0) {
-            double b = mu - s2E;
-            double muNew = 0.5 * (b + std::sqrt(b * b + 4. * s2E * n));
+          // gradient unchanged (d nll / d delta = 0 at the minimum)
+          double sigma2 = cat.NppErr2[iCell];
+          if (sigma2 > 0) {
+            double b = mu - sigma2;
+            double muNew = 0.5 * (b + std::sqrt(b * b + 4. * sigma2 * n));
             if (muNew < 1e-9) muNew = 1e-9;
             double delta = muNew - mu;
-            L += delta * delta / s2E;
+            nll += delta * delta / sigma2;
             mu = muNew;
           }
-          L += 2. * (mu - n + (n > 0 ? n * std::log(n / mu) : 0.));
-          g = 2. * (1. - n / mu);
+          nll += 2. * (mu - n + (n > 0 ? n * std::log(n / mu) : 0.));
+          dnll = 2. * (1. - n / mu);
         }
         else {
-          double s2 = std::max(n, 1.) + cat.Eerr2[iCell];
-          L += (n - mu) * (n - mu) / s2;
-          g = -2. * (n - mu) / s2;
+          double sigma2 = std::max(n, 1.) + cat.NppErr2[iCell];
+          nll += (n - mu) * (n - mu) / sigma2;
+          dnll = -2. * (n - mu) / sigma2;
         }
         if (grad) {
-          grad[cat.ia] += g * (Nfp * dqFit(tx) * Qpb + Nff * dqFit(tx) * Qfb);
-          grad[cat.ib] += g * (Npf * Qpa * dqFit(ty) + Nff * Qfa * dqFit(ty));
-          grad[iPf(c)] += g * Qpa * Qfb * s;
-          grad[iFp(c)] += g * Qfa * Qpb * s;
-          if (!_nff0) grad[iFf(c)] += g * Qfa * Qfb * s;
-          if (iK() >= 0) grad[iK()] += g * cat.E[iCell];
+          grad[cat.iFa] += dnll * (Nfp * dqLeg(ta) * qpb + Nff * dqLeg(ta) * qfb);
+          grad[cat.iFb] += dnll * (Npf * qpa * dqLeg(tb) + Nff * qfa * dqLeg(tb));
+          grad[iNpf(iCat)] += dnll * qpa * qfb * Nloose;
+          grad[iNfp(iCat)] += dnll * qfa * qpb * Nloose;
+          if (!_nff0) grad[iNff(iCat)] += dnll * qfa * qfb * Nloose;
+          if (iK >= 0) grad[iK] += dnll * cat.Npp[iCell];
         }
       }
     }
 
-    if (iK() >= 0) {
-      L += (k - 1.) * (k - 1.) / (_ewkUnc * _ewkUnc);
-      if (grad) grad[iK()] += 2. * (k - 1.) / (_ewkUnc * _ewkUnc);
+    if (iK >= 0) {
+      nll += (k - 1.) * (k - 1.) / (_ewkUnc * _ewkUnc);
+      if (grad) grad[iK] += 2. * (k - 1.) / (_ewkUnc * _ewkUnc);
     }
-    return L;
+    return nll;
   }
 
   void Gradient(const double* x, double* grad) const { evalAll(x, grad); }
@@ -164,15 +169,16 @@ class FakeNLL : public ROOT::Math::IGradientFunctionMultiDim {
 
  private:
   double DoEval(const double* x) const { return evalAll(x, 0); }
+  // required by the interface, not used by Minuit2 (it calls Gradient / FdF)
   double DoDerivative(const double* x, unsigned int icoord) const {
-    std::vector<double> g(_nPar);
-    evalAll(x, &g[0]);
-    return g[icoord];
+    std::vector<double> grad(_nPar);
+    evalAll(x, &grad[0]);
+    return grad[icoord];
   }
 
   const std::vector<Category>* _cats;
   int _nF;
-  int _nC;
+  int _nCat;
   int _nPar;
   bool _nff0;
   double _ewkUnc;
@@ -187,7 +193,9 @@ struct FitOut {
   int status;
 };
 
-FitOut runFit(const FakeNLL& fcn, const std::vector<std::string>& names, const std::vector<double>& x0,
+//---- Migrad (+ Hesse) from xStart, parameters in fixed kept constant;
+// f limited to [0, 1], nuisances (and k_ewk) >= 0
+FitOut runFit(const FakeNLL& fcn, const std::vector<std::string>& names, const std::vector<double>& xStart,
               int nF, const std::map<int, double>& fixed, int strategy, bool doHesse) {
   std::unique_ptr<ROOT::Math::Minimizer> minimizer(ROOT::Math::Factory::CreateMinimizer("Minuit2", "Migrad"));
   minimizer->SetMaxFunctionCalls(10000000);
@@ -204,11 +212,11 @@ FitOut runFit(const FakeNLL& fcn, const std::vector<std::string>& names, const s
       minimizer->SetFixedVariable(i, names[i], fixed.at(i));
     }
     else if (i < nF) {
-      double v = std::min(std::max(x0[i], 1e-4), 0.99);
+      double v = std::min(std::max(xStart[i], 1e-4), 0.99);
       minimizer->SetLimitedVariable(i, names[i], v, 0.01, 0., 1.);
     }
     else {
-      double v = std::max(x0[i], 1e-4);
+      double v = std::max(xStart[i], 1e-4);
       minimizer->SetLowerLimitedVariable(i, names[i], v, 0.1 * std::max(v, 0.01), 0.);
     }
   }
@@ -225,20 +233,20 @@ FitOut runFit(const FakeNLL& fcn, const std::vector<std::string>& names, const s
 }
 
 // one fixed parameter (fixIdx = -1: none)
-FitOut runFit(const FakeNLL& fcn, const std::vector<std::string>& names, const std::vector<double>& x0,
+FitOut runFit(const FakeNLL& fcn, const std::vector<std::string>& names, const std::vector<double>& xStart,
               int nF, int fixIdx, double fixVal, int strategy, bool doHesse) {
   std::map<int, double> fixed;
   if (fixIdx >= 0) fixed[fixIdx] = fixVal;
-  return runFit(fcn, names, x0, nF, fixed, strategy, doHesse);
+  return runFit(fcn, names, xStart, nF, fixed, strategy, doHesse);
 }
 
 
-//---- crossing of Delta = 1 by linear interpolation, -1 if not found
-double findCrossing(const std::vector<double>& v, const std::vector<double>& d, int iMin, int direction) {
-  for (int i = iMin; i + direction >= 0 && i + direction < (int) v.size(); i += direction) {
+//---- crossing of Delta = 1 by linear interpolation, moving from iMin in direction (+1 / -1), -1 if not found
+double findCrossing(const std::vector<double>& vals, const std::vector<double>& delta, int iMin, int direction) {
+  for (int i = iMin; i + direction >= 0 && i + direction < (int) vals.size(); i += direction) {
     int j = i + direction;
-    if (d[i] <= 1. && d[j] > 1.) {
-      return v[i] + (1. - d[i]) * (v[j] - v[i]) / (d[j] - d[i]);
+    if (delta[i] <= 1. && delta[j] > 1.) {
+      return vals[i] + (1. - delta[i]) * (vals[j] - vals[i]) / (delta[j] - delta[i]);
     }
   }
   return -1.;
@@ -275,42 +283,42 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
         names.push_back("f_" + l);
       }
     }
-    cat.ia = fIndex[l1];
-    cat.ib = fIndex[l2];
+    cat.iFa = fIndex[l1];
+    cat.iFb = fIndex[l2];
     double ntot = 0.;
-    double Etot = 0.;
+    double NppTot = 0.;
     for (int iCell = 0; iCell < 4; iCell++) {
-      cat.n[iCell] = jc["data"][cells[iCell]].get<double>();
+      cat.Nt[iCell] = jc["data"][cells[iCell]].get<double>();
       // prompt-prompt component per tight pattern: "Npp_t00", ... or (old format) "ewk": {"Nt00", ...}
       // or a single "Npp" per category (then split below with the prompt ratios)
       std::string nppKey = "Npp_t" + std::string(cells[iCell]).substr(2);
-      if (jc.count("Npp")) cat.E[iCell] = jc["Npp"].get<double>() / 4.;   // only to get Etot > 0, overwritten below
-      else if (jc.count(nppKey)) cat.E[iCell] = jc[nppKey].get<double>();
-      else cat.E[iCell] = jc["ewk"][cells[iCell]].get<double>();
-      cat.Eerr2[iCell] = 0.;
+      if (jc.count("Npp")) cat.Npp[iCell] = jc["Npp"].get<double>() / 4.;   // only to get NppTot > 0, overwritten below
+      else if (jc.count(nppKey)) cat.Npp[iCell] = jc[nppKey].get<double>();
+      else cat.Npp[iCell] = jc["ewk"][cells[iCell]].get<double>();
+      cat.NppErr2[iCell] = 0.;
       std::string errKey = "Npp_err_t" + std::string(cells[iCell]).substr(2);
-      if (jc.count(errKey)) cat.Eerr2[iCell] = std::pow(jc[errKey].get<double>(), 2);
-      else if (jc.count("ewk_err")) cat.Eerr2[iCell] = std::pow(jc["ewk_err"][cells[iCell]].get<double>(), 2);
-      ntot += cat.n[iCell];
-      Etot += cat.E[iCell];
+      if (jc.count(errKey)) cat.NppErr2[iCell] = std::pow(jc[errKey].get<double>(), 2);
+      else if (jc.count("ewk_err")) cat.NppErr2[iCell] = std::pow(jc["ewk_err"][cells[iCell]].get<double>(), 2);
+      ntot += cat.Nt[iCell];
+      NppTot += cat.Npp[iCell];
     }
-    // prompt ratios: from the json if given, otherwise from the ewk component itself
+    // prompt ratios: from the json if given, otherwise from Npp_t itself
     if (js.count("prompt_ratio") && js["prompt_ratio"].count(l1)) cat.pa = js["prompt_ratio"][l1].get<double>();
-    else cat.pa = (cat.E[2] + cat.E[3]) / Etot;
+    else cat.pa = (cat.Npp[2] + cat.Npp[3]) / NppTot;
     if (js.count("prompt_ratio") && js["prompt_ratio"].count(l2)) cat.pb = js["prompt_ratio"][l2].get<double>();
-    else cat.pb = (cat.E[1] + cat.E[3]) / Etot;
+    else cat.pb = (cat.Npp[1] + cat.Npp[3]) / NppTot;
     // prompt_ratio given together with a per pattern Npp_t: the two must agree
-    if (!jc.count("Npp") && Etot > 0) {
-      double paE = (cat.E[2] + cat.E[3]) / Etot;
-      double pbE = (cat.E[1] + cat.E[3]) / Etot;
-      if (std::abs(cat.pa - paE) > 0.01 || std::abs(cat.pb - pbE) > 0.01) {
+    if (!jc.count("Npp") && NppTot > 0) {
+      double paNpp = (cat.Npp[2] + cat.Npp[3]) / NppTot;
+      double pbNpp = (cat.Npp[1] + cat.Npp[3]) / NppTot;
+      if (std::abs(cat.pa - paNpp) > 0.01 || std::abs(cat.pb - pbNpp) > 0.01) {
         std::ostringstream os;
         os << cat.name << ": prompt_ratio (" << cat.pa << ", " << cat.pb << ") differs from the one implied by Npp_t ("
-           << paE << ", " << pbE << "), Npp_t used in mu, prompt_ratio in the pf/fp terms";
+           << paNpp << ", " << pbNpp << "), Npp_t used in mu, prompt_ratio in the pf/fp terms";
         problems.push_back(os.str());
       }
     }
-    if (!jc.count("Npp") && Etot <= 0 && (!js.count("prompt_ratio") || !js["prompt_ratio"].count(l1) || !js["prompt_ratio"].count(l2))) {
+    if (!jc.count("Npp") && NppTot <= 0 && (!js.count("prompt_ratio") || !js["prompt_ratio"].count(l1) || !js["prompt_ratio"].count(l2))) {
       problems.push_back("FATAL " + cat.name + ": sum of Npp_t = 0 and no prompt_ratio, p undefined (0/0)");
       fatal = true;
     }
@@ -322,9 +330,9 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
         continue;
       }
       double Npp = jc["Npp"].get<double>();
-      for (int iCell = 0; iCell < 4; iCell++) cat.E[iCell] = Npp * qFit(sxFit[iCell], cat.pa) * qFit(syFit[iCell], cat.pb);
+      for (int iCell = 0; iCell < 4; iCell++) cat.Npp[iCell] = Npp * qLeg(tightA[iCell], cat.pa) * qLeg(tightB[iCell], cat.pb);
     }
-    cat.scale = ntot;
+    cat.Nloose = ntot;
 
     //---- checks on the numbers
     std::ostringstream os;
@@ -334,12 +342,12 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
     }
     for (int iCell = 0; iCell < 4; iCell++) {
       std::string cell = std::string(cells[iCell]);
-      double n = cat.n[iCell];
+      double n = cat.Nt[iCell];
       if (n < 0) os << " " << cell << " = " << n << " < 0;";
       else if (n == 0) os << " " << cell << " = 0 (chi2: sigma^2 = 1);";
-      if (cat.E[iCell] < 0) os << " Npp_t" << cell.substr(2) << " = " << cat.E[iCell] << " < 0;";
-      if (cat.E[iCell] > n + 3. * std::sqrt(std::max(n, 1.) + cat.Eerr2[iCell])) {
-        os << " Npp_t" << cell.substr(2) << " = " << cat.E[iCell] << " > " << cell << " = " << n << " by more than 3 sigma;";
+      if (cat.Npp[iCell] < 0) os << " Npp_t" << cell.substr(2) << " = " << cat.Npp[iCell] << " < 0;";
+      if (cat.Npp[iCell] > n + 3. * std::sqrt(std::max(n, 1.) + cat.NppErr2[iCell])) {
+        os << " Npp_t" << cell.substr(2) << " = " << cat.Npp[iCell] << " > " << cell << " = " << n << " by more than 3 sigma;";
       }
     }
     if (!(cat.pa > 0 && cat.pa <= 1)) os << " p(" << l1 << ") = " << cat.pa << " not in (0, 1];";
@@ -371,25 +379,23 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
 }
 
 
-//---- initial values of the nuisances: fake yield split evenly
+//---- initial values: all f = f0, fake yield (N_loose - Npp) split evenly among the nuisances
+// (nff0, ewkUnc unused, taken from fcn: kept in the signature for the external callers)
 std::vector<double> startValues(const FakeNLL& fcn, const std::vector<Category>& cats, int nF, bool nff0, double ewkUnc, double f0) {
-  std::vector<double> x0(fcn.NDim());
-  int nC = cats.size();
-  for (int i = 0; i < nF; i++) x0[i] = f0;
-  for (int c = 0; c < nC; c++) {
-    double ntot = 0.;
-    double Etot = 0.;
-    for (int iCell = 0; iCell < 4; iCell++) {
-      ntot += cats[c].n[iCell];
-      Etot += cats[c].E[iCell];
-    }
-    double nfake = std::max(ntot - Etot, 0.01 * ntot) / cats[c].scale;
-    x0[fcn.iPf(c)] = nfake / 2.;
-    x0[fcn.iFp(c)] = nfake / 2.;
-    if (!nff0) x0[fcn.iFf(c)] = nfake / 10.;
+  std::vector<double> xStart(fcn.NDim());
+  int nCat = cats.size();
+  for (int i = 0; i < nF; i++) xStart[i] = f0;
+  for (int iCat = 0; iCat < nCat; iCat++) {
+    double Nloose = cats[iCat].Nloose;
+    double NppTot = 0.;
+    for (int iCell = 0; iCell < 4; iCell++) NppTot += cats[iCat].Npp[iCell];
+    double fakeFrac = std::max(Nloose - NppTot, 0.01 * Nloose) / Nloose;   // nuisances fitted as N / N_loose
+    xStart[fcn.iNpf(iCat)] = fakeFrac / 2.;
+    xStart[fcn.iNfp(iCat)] = fakeFrac / 2.;
+    if (fcn.iNff(iCat) >= 0) xStart[fcn.iNff(iCat)] = fakeFrac / 10.;
   }
-  if (ewkUnc > 0) x0[fcn.iK()] = 1.;
-  return x0;
+  if (fcn.iKewk() >= 0) xStart[fcn.iKewk()] = 1.;
+  return xStart;
 }
 
 
@@ -406,17 +412,17 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
   if (!readInput(input, names, cats, truth)) return;
 
   int nF = names.size();
-  int nC = cats.size();
+  int nCat = cats.size();
   int nNuisPerCat = nff0 ? 2 : 3;
 
   // nuisance names
-  for (int c = 0; c < nC; c++) names.push_back("Npf_" + cats[c].name);
-  for (int c = 0; c < nC; c++) names.push_back("Nfp_" + cats[c].name);
-  if (!nff0) for (int c = 0; c < nC; c++) names.push_back("Nff_" + cats[c].name);
+  for (int iCat = 0; iCat < nCat; iCat++) names.push_back("Npf_" + cats[iCat].name);
+  for (int iCat = 0; iCat < nCat; iCat++) names.push_back("Nfp_" + cats[iCat].name);
+  if (!nff0) for (int iCat = 0; iCat < nCat; iCat++) names.push_back("Nff_" + cats[iCat].name);
   if (ewkUnc > 0) names.push_back("k_ewk");
 
-  int ndof = 4 * nC - nF - nNuisPerCat * nC;
-  std::cout << "categories      = " << nC << std::endl;
+  int ndof = 4 * nCat - nF - nNuisPerCat * nCat;
+  std::cout << "categories      = " << nCat << std::endl;
   std::cout << "f parameters    = " << nF << std::endl;
   std::cout << "parameters      = " << names.size() << std::endl;
   std::cout << "ndof            = " << ndof << std::endl;
@@ -433,16 +439,15 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
 
   for (auto& stat : statList) {
     FakeNLL fcn(&cats, nF, nff0, ewkUnc, stat == "chi2");
-    int nPar = fcn.NDim();
 
     //---- best fit, few starting points (the problem is bilinear, not convex)
     FitOut best;
     best.fmin = 1e99;
     for (double f0 : {0.05, 0.15, 0.30}) {
-      std::vector<double> x0 = startValues(fcn, cats, nF, nff0, ewkUnc, f0);
-      FitOut fo = runFit(fcn, names, x0, nF, -1, 0., 1, false);
-      std::cout << " [" << stat << "] start f0 = " << f0 << " -> min = " << fo.fmin << " status = " << fo.status << std::endl;
-      if (fo.fmin < best.fmin) best = fo;
+      std::vector<double> xStart = startValues(fcn, cats, nF, nff0, ewkUnc, f0);
+      FitOut fit = runFit(fcn, names, xStart, nF, -1, 0., 1, false);
+      std::cout << " [" << stat << "] start f0 = " << f0 << " -> min = " << fit.fmin << " status = " << fit.status << std::endl;
+      if (fit.fmin < best.fmin) best = fit;
     }
     best = runFit(fcn, names, best.x, nF, -1, 0., 2, true);
     std::cout << " [" << stat << "] best fit: min = " << best.fmin << " / ndof = " << ndof << "  status = " << best.status << std::endl;
@@ -451,8 +456,8 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     results[stat]["ndof"] = ndof;
     results[stat]["status"] = best.status;
     if (ewkUnc > 0) {
-      results[stat]["k_ewk"]["best"]  = best.x[fcn.iK()];
-      results[stat]["k_ewk"]["hesse"] = best.err[fcn.iK()];
+      results[stat]["k_ewk"]["best"]  = best.x[fcn.iKewk()];
+      results[stat]["k_ewk"]["hesse"] = best.err[fcn.iKewk()];
     }
 
     //---- profile scans of each f
@@ -463,7 +468,7 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
 
     for (int iF = 0; iF < nF; iF++) {
       double fhat = best.x[iF];
-      double sigma = (best.err.size() && best.err[iF] > 0 && std::isfinite(best.err[iF])) ? best.err[iF] : 0.02;
+      double sigma = (best.err[iF] > 0 && std::isfinite(best.err[iF])) ? best.err[iF] : 0.02;   // hesse, scan range
 
       // no scans: hesse errors only
       if (npoints <= 0) {
@@ -480,31 +485,32 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
 
       double lo = std::max(1e-4, fhat - 4. * sigma);
       double hi = std::min(0.999, fhat + 4. * sigma);
-      std::vector<double> vals(npoints);
-      std::vector<double> L(npoints);
+      std::vector<double> vals(npoints);      // scanned f values
+      std::vector<double> nllScan(npoints);   // profiled -2lnL or chi2
       for (int ip = 0; ip < npoints; ip++) vals[ip] = lo + (hi - lo) * ip / (npoints - 1);
 
       // start close to the minimum and move outwards, warm start from the previous point
       int iStart = 0;
       for (int ip = 0; ip < npoints; ip++) if (std::fabs(vals[ip] - fhat) < std::fabs(vals[iStart] - fhat)) iStart = ip;
       for (int direction : {+1, -1}) {
-        std::vector<double> xprev = best.x;
+        std::vector<double> xPrev = best.x;
         for (int ip = (direction > 0 ? iStart : iStart - 1); ip >= 0 && ip < npoints; ip += direction) {
-          FitOut fo = runFit(fcn, names, xprev, nF, iF, vals[ip], 0, false);
-          L[ip] = fo.fmin;
-          xprev = fo.x;
+          FitOut fit = runFit(fcn, names, xPrev, nF, iF, vals[ip], 0, false);
+          nllScan[ip] = fit.fmin;
+          xPrev = fit.x;
         }
       }
 
-      double Lmin = std::min(best.fmin, *std::min_element(L.begin(), L.end()));
-      int iMin = std::min_element(L.begin(), L.end()) - L.begin();
-      std::vector<double> d(npoints);
-      for (int ip = 0; ip < npoints; ip++) d[ip] = L[ip] - Lmin;
-      double central = (best.fmin <= L[iMin]) ? fhat : vals[iMin];
-      double xlo = findCrossing(vals, d, iMin, -1);
-      double xhi = findCrossing(vals, d, iMin, +1);
+      // the scan can find a lower minimum than the best fit
+      int iMin = std::min_element(nllScan.begin(), nllScan.end()) - nllScan.begin();
+      double nllMin = std::min(best.fmin, nllScan[iMin]);
+      std::vector<double> delta(npoints);
+      for (int ip = 0; ip < npoints; ip++) delta[ip] = nllScan[ip] - nllMin;
+      double central = (best.fmin <= nllScan[iMin]) ? fhat : vals[iMin];
+      double xlo = findCrossing(vals, delta, iMin, -1);
+      double xhi = findCrossing(vals, delta, iMin, +1);
 
-      scans[stat][iF] = std::make_pair(vals, d);
+      scans[stat][iF] = std::make_pair(vals, delta);
       bestVal[stat][iF] = central;
       errLo[stat][iF] = xlo >= 0 ? central - xlo : -1.;
       errHi[stat][iF] = xhi >= 0 ? xhi - central : -1.;
@@ -512,7 +518,7 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
       results[stat]["f"][names[iF]]["best"]    = central;
       results[stat]["f"][names[iF]]["errDown"] = errLo[stat][iF];
       results[stat]["f"][names[iF]]["errUp"]   = errHi[stat][iF];
-      results[stat]["f"][names[iF]]["hesse"]   = best.err.size() ? best.err[iF] : -1.;
+      results[stat]["f"][names[iF]]["hesse"]   = best.err[iF];
       if (truth.count(names[iF])) results[stat]["f"][names[iF]]["truth"] = truth[names[iF]];
     }
 
@@ -523,7 +529,7 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     for (int iF = 0; iF < nF; iF++) {
       std::cout << std::setw(16) << names[iF] << std::fixed << std::setprecision(4)
                 << std::setw(10) << bestVal[stat][iF] << std::setw(10) << errLo[stat][iF] << std::setw(10) << errHi[stat][iF]
-                << std::setw(10) << (best.err.size() ? best.err[iF] : -1.);
+                << std::setw(10) << best.err[iF];
       if (truth.count(names[iF])) {
         double t = truth[names[iF]];
         double e = (t > bestVal[stat][iF]) ? errHi[stat][iF] : errLo[stat][iF];
@@ -604,11 +610,11 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
       return std::stoi(names[a].substr(prefix.size())) < std::stoi(names[b].substr(prefix.size()));
     });
 
-    int nb = idx.size();
+    int nBin = idx.size();
     TCanvas* cc = new TCanvas("cc", "", 800, 600);
     double ymax = 0.;
-    TH1F* frame = new TH1F("frame", (";;f_{" + std::string(flavour == "e" ? "e" : "#mu") + "}").c_str(), nb, -0.5, nb - 0.5);
-    for (int ib = 0; ib < nb; ib++) frame->GetXaxis()->SetBinLabel(ib + 1, names[idx[ib]].substr(prefix.size() - 3).c_str());
+    TH1F* frame = new TH1F("frame", (";;f_{" + std::string(flavour == "e" ? "e" : "#mu") + "}").c_str(), nBin, -0.5, nBin - 0.5);
+    for (int iBin = 0; iBin < nBin; iBin++) frame->GetXaxis()->SetBinLabel(iBin + 1, names[idx[iBin]].substr(prefix.size() - 3).c_str());
 
     TLegend* leg = new TLegend(0.15, 0.70, 0.45, 0.88);
     leg->SetBorderSize(1);
@@ -619,10 +625,10 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     double shift = -0.1;
     for (auto& stat : statList) {
       TGraphAsymmErrors* gr = new TGraphAsymmErrors();
-      for (int ib = 0; ib < nb; ib++) {
-        int iF = idx[ib];
-        gr->SetPoint(ib, ib + shift, bestVal[stat][iF]);
-        gr->SetPointError(ib, 0., 0., std::max(errLo[stat][iF], 0.), std::max(errHi[stat][iF], 0.));
+      for (int iBin = 0; iBin < nBin; iBin++) {
+        int iF = idx[iBin];
+        gr->SetPoint(iBin, iBin + shift, bestVal[stat][iF]);
+        gr->SetPointError(iBin, 0., 0., std::max(errLo[stat][iF], 0.), std::max(errHi[stat][iF], 0.));
         ymax = std::max(ymax, bestVal[stat][iF] + std::max(errHi[stat][iF], 0.));
       }
       gr->SetLineColor(color[stat]);
@@ -636,9 +642,9 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     TGraph* grTruth = 0;
     if (truth.size()) {
       grTruth = new TGraph();
-      for (int ib = 0; ib < nb; ib++) {
-        grTruth->SetPoint(ib, ib, truth[names[idx[ib]]]);
-        ymax = std::max(ymax, truth[names[idx[ib]]]);
+      for (int iBin = 0; iBin < nBin; iBin++) {
+        grTruth->SetPoint(iBin, iBin, truth[names[idx[iBin]]]);
+        ymax = std::max(ymax, truth[names[idx[iBin]]]);
       }
       grTruth->SetMarkerStyle(29);
       grTruth->SetMarkerSize(2);

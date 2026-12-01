@@ -1,5 +1,5 @@
 //
-// global fit of the fake ratios with the Neyman chi2: sum (n - mu)^2 / max(n, 1)
+// global fit of the fake ratios with the Neyman chi2: sum (n - mu)^2 / (max(n, 1) + Npp_err^2)
 // (model and input formats: see fitFakeRates.cxx)
 //
 //   root -l -b -q 'chi2.cxx+("test/test_Npp_t.json")'

@@ -37,7 +37,7 @@ Run:
 
 Where:
 
-    chi2.cxx        Neyman chi2, sum (n - mu)^2 / max(n, 1)
+    chi2.cxx        Neyman chi2, sum (n - mu)^2 / (max(n, 1) + Npp_err^2)
     likelihood.cxx  Poisson, -2 ln(L/L_saturated) = 2 sum [mu - n + n ln(n/mu)]
     fitFakeRates.cxx  model, minimisation, profile scans (both statistics)
 
