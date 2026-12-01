@@ -20,6 +20,8 @@ Test inputs (toy, 3 pT bins, same events in the two formats):
 
     test/test_Npp_t.json
     test/test_Npp.json
+    test/test_Npp_t_noTruth.json    (same, without "truth", as for real data)
+    test/test_Npp_noTruth.json
 
 Run:
 
