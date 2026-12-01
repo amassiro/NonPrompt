@@ -67,7 +67,6 @@ struct Category {
   double NppErr2[4];  // its uncertainty^2 (Npp_err_t00, ..., 0 if not given)
   double pa;          // prompt ratio leg1
   double pb;          // prompt ratio leg2
-  double Nloose;      // N_loose = sum of the 4 patterns: nuisances are fitted as N / N_loose
 };
 
 // tight pattern of leg1 / leg2 for the cells 00, 01, 10, 11
@@ -106,10 +105,9 @@ class FakeNLL : public ROOT::Math::IGradientFunctionMultiDim {
 
     for (int iCat = 0; iCat < _nCat; iCat++) {
       const Category& cat = (*_cats)[iCat];
-      double Nloose = cat.Nloose;
-      double Npf = x[iNpf(iCat)] * Nloose;
-      double Nfp = x[iNfp(iCat)] * Nloose;
-      double Nff = _nff0 ? 0. : x[iNff(iCat)] * Nloose;
+      double Npf = x[iNpf(iCat)];
+      double Nfp = x[iNfp(iCat)];
+      double Nff = _nff0 ? 0. : x[iNff(iCat)];
       double fa = x[cat.iFa];
       double fb = x[cat.iFb];
 
@@ -149,9 +147,9 @@ class FakeNLL : public ROOT::Math::IGradientFunctionMultiDim {
         if (grad) {
           grad[cat.iFa] += dnll * (Nfp * dqLeg(ta) * qpb + Nff * dqLeg(ta) * qfb);
           grad[cat.iFb] += dnll * (Npf * qpa * dqLeg(tb) + Nff * qfa * dqLeg(tb));
-          grad[iNpf(iCat)] += dnll * qpa * qfb * Nloose;
-          grad[iNfp(iCat)] += dnll * qfa * qpb * Nloose;
-          if (!_nff0) grad[iNff(iCat)] += dnll * qfa * qfb * Nloose;
+          grad[iNpf(iCat)] += dnll * qpa * qfb;
+          grad[iNfp(iCat)] += dnll * qfa * qpb;
+          if (!_nff0) grad[iNff(iCat)] += dnll * qfa * qfb;
           if (iK >= 0) grad[iK] += dnll * cat.Npp[iCell];
         }
       }
@@ -270,8 +268,16 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
   for (auto& jc : js["categories"]) {
     Category cat;
     cat.name = jc["name"].get<std::string>();
-    if (++nameCount[cat.name] == 2) problems.push_back(cat.name + ": category name used more than once");
-    if (jc["leptons"].size() != 2) problems.push_back(cat.name + ": \"leptons\" has " + std::to_string(jc["leptons"].size()) + " entries instead of 2");
+    // name: label of the category, used for the nuisance names (Npf_<name>, ...), that must be unique for Minuit
+    if (++nameCount[cat.name] == 2) {
+      problems.push_back("FATAL " + cat.name + ": category name used more than once (nuisance names must be unique)");
+      fatal = true;
+    }
+    if (jc["leptons"].size() != 2) {
+      problems.push_back("FATAL " + cat.name + ": \"leptons\" has " + std::to_string(jc["leptons"].size()) + " entries instead of 2");
+      fatal = true;
+      continue;
+    }
     int nFormats = jc.count("Npp") + jc.count("Npp_t00") + jc.count("ewk");
     if (nFormats == 0) problems.push_back(cat.name + ": no prompt-prompt component (\"Npp_t00\", ..., \"Npp\" or \"ewk\")");
     if (nFormats > 1) problems.push_back(cat.name + ": more than one prompt-prompt format given, priority Npp > Npp_t > ewk");
@@ -332,14 +338,10 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
       double Npp = jc["Npp"].get<double>();
       for (int iCell = 0; iCell < 4; iCell++) cat.Npp[iCell] = Npp * qLeg(tightA[iCell], cat.pa) * qLeg(tightB[iCell], cat.pb);
     }
-    cat.Nloose = ntot;
 
     //---- checks on the numbers
     std::ostringstream os;
-    if (ntot <= 0) {
-      os << " FATAL N_loose = " << ntot << ": nuisances not defined (fitted as N / N_loose);";
-      fatal = true;
-    }
+    if (ntot <= 0) os << " N_loose = " << ntot << ": no events, category does not constrain anything;";
     for (int iCell = 0; iCell < 4; iCell++) {
       std::string cell = std::string(cells[iCell]);
       double n = cat.Nt[iCell];
@@ -386,13 +388,16 @@ std::vector<double> startValues(const FakeNLL& fcn, const std::vector<Category>&
   int nCat = cats.size();
   for (int i = 0; i < nF; i++) xStart[i] = f0;
   for (int iCat = 0; iCat < nCat; iCat++) {
-    double Nloose = cats[iCat].Nloose;
+    double Nloose = 0.;
     double NppTot = 0.;
-    for (int iCell = 0; iCell < 4; iCell++) NppTot += cats[iCat].Npp[iCell];
-    double fakeFrac = std::max(Nloose - NppTot, 0.01 * Nloose) / Nloose;   // nuisances fitted as N / N_loose
-    xStart[fcn.iNpf(iCat)] = fakeFrac / 2.;
-    xStart[fcn.iNfp(iCat)] = fakeFrac / 2.;
-    if (fcn.iNff(iCat) >= 0) xStart[fcn.iNff(iCat)] = fakeFrac / 10.;
+    for (int iCell = 0; iCell < 4; iCell++) {
+      Nloose += cats[iCat].Nt[iCell];
+      NppTot += cats[iCat].Npp[iCell];
+    }
+    double Nfake = std::max(Nloose - NppTot, 0.01 * Nloose);
+    xStart[fcn.iNpf(iCat)] = Nfake / 2.;
+    xStart[fcn.iNfp(iCat)] = Nfake / 2.;
+    if (fcn.iNff(iCat) >= 0) xStart[fcn.iNff(iCat)] = Nfake / 10.;
   }
   if (fcn.iKewk() >= 0) xStart[fcn.iKewk()] = 1.;
   return xStart;
@@ -410,6 +415,10 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
   std::vector<Category> cats;
   std::map<std::string, double> truth;
   if (!readInput(input, names, cats, truth)) return;
+  if (npoints > 0 && npoints < 11) {
+    std::cout << "   WARNING npoints = " << npoints << " too small for a reliable profile scan, set to 11" << std::endl;
+    npoints = 11;
+  }
 
   int nF = names.size();
   int nCat = cats.size();
@@ -470,15 +479,17 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
       double fhat = best.x[iF];
       double sigma = (best.err[iF] > 0 && std::isfinite(best.err[iF])) ? best.err[iF] : 0.02;   // hesse, scan range
 
-      // no scans: hesse errors only
+      // no scans: hesse errors only (-1 if hesse failed)
       if (npoints <= 0) {
+        double hesse = (best.err[iF] > 0 && std::isfinite(best.err[iF])) ? best.err[iF] : -1.;
+        if (hesse < 0) std::cout << "   WARNING [" << stat << "] " << names[iF] << ": hesse error not valid (" << best.err[iF] << "), written as -1" << std::endl;
         bestVal[stat][iF] = fhat;
-        errLo[stat][iF] = sigma;
-        errHi[stat][iF] = sigma;
+        errLo[stat][iF] = hesse;
+        errHi[stat][iF] = hesse;
         results[stat]["f"][names[iF]]["best"]    = fhat;
-        results[stat]["f"][names[iF]]["errDown"] = sigma;
-        results[stat]["f"][names[iF]]["errUp"]   = sigma;
-        results[stat]["f"][names[iF]]["hesse"]   = sigma;
+        results[stat]["f"][names[iF]]["errDown"] = hesse;
+        results[stat]["f"][names[iF]]["errUp"]   = hesse;
+        results[stat]["f"][names[iF]]["hesse"]   = hesse;
         if (truth.count(names[iF])) results[stat]["f"][names[iF]]["truth"] = truth[names[iF]];
         continue;
       }
@@ -643,7 +654,8 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
     if (truth.size()) {
       grTruth = new TGraph();
       for (int iBin = 0; iBin < nBin; iBin++) {
-        grTruth->SetPoint(iBin, iBin, truth[names[idx[iBin]]]);
+        if (!truth.count(names[idx[iBin]])) continue;   // truth not given for this f
+        grTruth->SetPoint(grTruth->GetN(), iBin, truth[names[idx[iBin]]]);
         ymax = std::max(ymax, truth[names[idx[iBin]]]);
       }
       grTruth->SetMarkerStyle(29);
