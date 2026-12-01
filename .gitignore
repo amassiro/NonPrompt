@@ -1,0 +1,6 @@
+*.root
+*.so
+*.d
+*.pcm
+fit_*.json
+plots*/

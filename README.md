@@ -1,1 +1,35 @@
-# NonPrompt
+NonPrompt
+====
+
+Global fit of the fake ratios f_e, f_mu (per pT/eta bin) from the tight/loose patterns
+Nt00, Nt01, Nt10, Nt11 of dilepton categories (eq. 17 of CMS AN-2010/261).
+
+Model, for a category with leg1 (bin a) and leg2 (bin b):
+
+    mu_xy = Npp_txy + Npf q(x,p_a) q(y,f_b) + Nfp q(x,f_a) q(y,p_b) + Nff q(x,f_a) q(y,f_b)
+    q(1,r) = r, q(0,r) = 1 - r
+
+f shared among categories (parameters of interest), Npf, Nfp, Nff free per category (profiled).
+
+Input json, prompt-prompt component per category, either:
+
+    "Npp_t00", "Npp_t01", "Npp_t10", "Npp_t11"           (known per tight pattern, e.g. from MC)
+    "Npp" + top level "prompt_ratio": {lepton: p}          (Npp_txy = Npp q(x,p_a) q(y,p_b))
+
+Test inputs (toy, 3 pT bins, same events in the two formats):
+
+    test/test_Npp_t.json
+    test/test_Npp.json
+
+Run:
+
+    root -l -b -q 'chi2.cxx+("test/test_Npp_t.json")'
+    root -l -b -q 'likelihood.cxx+("test/test_Npp.json")'
+
+Where:
+
+    chi2.cxx        Neyman chi2, sum (n - mu)^2 / max(n, 1)
+    likelihood.cxx  Poisson, -2 ln(L/L_saturated) = 2 sum [mu - n + n ln(n/mu)]
+    fitFakeRates.cxx  model, minimisation, profile scans (both statistics)
+
+NB: requires nlohmann/json.
