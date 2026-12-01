@@ -23,6 +23,13 @@ Test inputs (toy, 3 pT bins, same events in the two formats):
     test/test_Npp_t_noTruth.json    (same, without "truth", as for real data)
     test/test_Npp_noTruth.json
 
+Create a test input from a "complete" truth json (p, f per lepton bin, Npp, Npf, Nfp, Nff per category, e.g. test/truth.json):
+
+    python3 makeTestInput.py -i test/truth.json -o test_Npp_t.json
+    python3 makeTestInput.py -i test/truth.json -o test_Npp.json -f Npp -s 42
+    python3 makeTestInput.py -i test/truth.json -o asimov.json -a       # data = expected yields
+    python3 makeTestInput.py -i test/truth.json -o data_like.json -n    # without "truth"
+
 Run:
 
     root -l -b -q 'chi2.cxx+("test/test_Npp_t.json")'
