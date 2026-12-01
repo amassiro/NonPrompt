@@ -34,6 +34,13 @@ Where:
     likelihood.cxx  Poisson, -2 ln(L/L_saturated) = 2 sum [mu - n + n ln(n/mu)]
     fitFakeRates.cxx  model, minimisation, profile scans (both statistics)
 
+Optional uncertainty on the prompt-prompt component, per tight pattern, uncorrelated among cells:
+
+    "Npp_err_t00", "Npp_err_t01", "Npp_err_t10", "Npp_err_t11"
+
+chi2: added in quadrature to the data statistics, sigma^2 = max(n, 1) + Npp_err^2;
+likelihood: additive gaussian nuisance per cell, profiled analytically.
+
 "truth" (f, p, and Npp, Npf, Nfp, Nff per category) is optional, only for toys: without it (real data) no truth in output and plots.
 
 NB: requires nlohmann/json.

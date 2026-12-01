@@ -28,6 +28,9 @@
 // the products of the per-leg binomial tight/loose probabilities above.
 //   lik:  -2 ln(L/L_saturated) = 2 sum [mu - n + n ln(n/mu)]
 //   chi2: sum (n - mu)^2 / (n + ewk_err^2)   (Neyman, n -> 1 if n = 0)
+// ewk_err (optional, "Npp_err_t00", ... or old "ewk_err": {"Nt00", ...}): uncertainty on ewk_xy, uncorrelated among cells,
+//   chi2: in quadrature in the denominator;
+//   lik:  additive gaussian nuisance per cell, profiled analytically (no extra fit parameters)
 // both have errordef 1: intervals from profile scans at Delta = 1
 //
 
@@ -59,8 +62,8 @@ struct Category {
   int ia;            // index of f of leg1
   int ib;            // index of f of leg2
   double n[4];       // data:  Nt00, Nt01, Nt10, Nt11
-  double E[4];       // ewk subtraction (alpha * Npp)
-  double Eerr2[4];   // ewk uncertainty^2 (only for chi2)
+  double E[4];       // known prompt-prompt component per tight pattern (Npp_t00, ...)
+  double Eerr2[4];   // its uncertainty^2 (Npp_err_t00, ..., 0 if not given)
   double pa;         // prompt ratio leg1
   double pb;         // prompt ratio leg2
   double scale;      // nuisances are fitted as N / scale
@@ -116,6 +119,19 @@ class FakeNLL : public ROOT::Math::IGradientFunctionMultiDim {
         double n = cat.n[iCell];
         double g = 0.;   // dL/dmu
         if (!_useChi2) {
+          // uncertainty on the prompt-prompt component: additive gaussian nuisance delta per cell,
+          // mu -> mu + delta, + delta^2 / sigma^2, profiled analytically:
+          //   delta^2 + delta (sigma^2 + mu) + sigma^2 (mu - n) = 0
+          // gradient unchanged (dL/ddelta = 0 at the minimum)
+          double s2E = cat.Eerr2[iCell];
+          if (s2E > 0) {
+            double b = mu - s2E;
+            double muNew = 0.5 * (b + std::sqrt(b * b + 4. * s2E * n));
+            if (muNew < 1e-9) muNew = 1e-9;
+            double delta = muNew - mu;
+            L += delta * delta / s2E;
+            mu = muNew;
+          }
           L += 2. * (mu - n + (n > 0 ? n * std::log(n / mu) : 0.));
           g = 2. * (1. - n / mu);
         }
@@ -263,7 +279,9 @@ void readInput(std::string input, std::vector<std::string>& names, std::vector<C
       else if (jc.count(nppKey)) cat.E[iCell] = jc[nppKey].get<double>();
       else cat.E[iCell] = jc["ewk"][cells[iCell]].get<double>();
       cat.Eerr2[iCell] = 0.;
-      if (jc.count("ewk_err")) cat.Eerr2[iCell] = std::pow(jc["ewk_err"][cells[iCell]].get<double>(), 2);
+      std::string errKey = "Npp_err_t" + std::string(cells[iCell]).substr(2);
+      if (jc.count(errKey)) cat.Eerr2[iCell] = std::pow(jc[errKey].get<double>(), 2);
+      else if (jc.count("ewk_err")) cat.Eerr2[iCell] = std::pow(jc["ewk_err"][cells[iCell]].get<double>(), 2);
       ntot += cat.n[iCell];
       Etot += cat.E[iCell];
     }
