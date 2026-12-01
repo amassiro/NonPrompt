@@ -41,6 +41,10 @@ Optional uncertainty on the prompt-prompt component, per tight pattern, uncorrel
 chi2: added in quadrature to the data statistics, sigma^2 = max(n, 1) + Npp_err^2;
 likelihood: additive gaussian nuisance per cell, profiled analytically.
 
+Input checks: at start the input is checked and problematic cases are printed
+(N_loose = 0, Nt = 0, Npp_t < 0 or > Nt by more than 3 sigma, p not in (0, 1], prompt_ratio inconsistent with Npp_t,
+duplicated names, ...): WARNING = fit run anyway, FATAL = fit not run.
+
 "truth" (f, p, and Npp, Npf, Nfp, Nff per category) is optional, only for toys: without it (real data) no truth in output and plots.
 
 NB: requires nlohmann/json.

@@ -50,6 +50,7 @@
 #include <fstream>
 #include <iostream>
 #include <iomanip>
+#include <sstream>
 #include <cmath>
 #include <vector>
 #include <map>
@@ -245,7 +246,7 @@ double findCrossing(const std::vector<double>& v, const std::vector<double>& d, 
 
 
 //---- read the input json: f names (first nF entries of names), categories, truth (toys only)
-void readInput(std::string input, std::vector<std::string>& names, std::vector<Category>& cats,
+bool readInput(std::string input, std::vector<std::string>& names, std::vector<Category>& cats,
                std::map<std::string, double>& truth) {
   std::ifstream fin(input);
   nlohmann::json js;
@@ -254,10 +255,18 @@ void readInput(std::string input, std::vector<std::string>& names, std::vector<C
   const char* cells[4] = {"Nt00", "Nt01", "Nt10", "Nt11"};
 
   std::map<std::string, int> fIndex;   // lepton name -> index
+  std::vector<std::string> problems;   // problematic cases, printed at the end
+  bool fatal = false;                  // the fit cannot be run
+  std::map<std::string, int> nameCount;
 
   for (auto& jc : js["categories"]) {
     Category cat;
     cat.name = jc["name"].get<std::string>();
+    if (++nameCount[cat.name] == 2) problems.push_back(cat.name + ": category name used more than once");
+    if (jc["leptons"].size() != 2) problems.push_back(cat.name + ": \"leptons\" has " + std::to_string(jc["leptons"].size()) + " entries instead of 2");
+    int nFormats = jc.count("Npp") + jc.count("Npp_t00") + jc.count("ewk");
+    if (nFormats == 0) problems.push_back(cat.name + ": no prompt-prompt component (\"Npp_t00\", ..., \"Npp\" or \"ewk\")");
+    if (nFormats > 1) problems.push_back(cat.name + ": more than one prompt-prompt format given, priority Npp > Npp_t > ewk");
     std::string l1 = jc["leptons"][0].get<std::string>();
     std::string l2 = jc["leptons"][1].get<std::string>();
     for (auto& l : {l1, l2}) {
@@ -290,24 +299,75 @@ void readInput(std::string input, std::vector<std::string>& names, std::vector<C
     else cat.pa = (cat.E[2] + cat.E[3]) / Etot;
     if (js.count("prompt_ratio") && js["prompt_ratio"].count(l2)) cat.pb = js["prompt_ratio"][l2].get<double>();
     else cat.pb = (cat.E[1] + cat.E[3]) / Etot;
+    // prompt_ratio given together with a per pattern Npp_t: the two must agree
+    if (!jc.count("Npp") && Etot > 0) {
+      double paE = (cat.E[2] + cat.E[3]) / Etot;
+      double pbE = (cat.E[1] + cat.E[3]) / Etot;
+      if (std::abs(cat.pa - paE) > 0.01 || std::abs(cat.pb - pbE) > 0.01) {
+        std::ostringstream os;
+        os << cat.name << ": prompt_ratio (" << cat.pa << ", " << cat.pb << ") differs from the one implied by Npp_t ("
+           << paE << ", " << pbE << "), Npp_t used in mu, prompt_ratio in the pf/fp terms";
+        problems.push_back(os.str());
+      }
+    }
+    if (!jc.count("Npp") && Etot <= 0 && (!js.count("prompt_ratio") || !js["prompt_ratio"].count(l1) || !js["prompt_ratio"].count(l2))) {
+      problems.push_back("FATAL " + cat.name + ": sum of Npp_t = 0 and no prompt_ratio, p undefined (0/0)");
+      fatal = true;
+    }
     // single Npp: prompt ratios must be given in "prompt_ratio"
     if (jc.count("Npp")) {
       if (!js.count("prompt_ratio") || !js["prompt_ratio"].count(l1) || !js["prompt_ratio"].count(l2)) {
-        std::cout << "ERROR: category " << cat.name << " has Npp but no prompt_ratio for its leptons" << std::endl;
-        return;
+        problems.push_back("FATAL " + cat.name + ": Npp given but no prompt_ratio for its leptons");
+        fatal = true;
+        continue;
       }
       double Npp = jc["Npp"].get<double>();
       for (int iCell = 0; iCell < 4; iCell++) cat.E[iCell] = Npp * qFit(sxFit[iCell], cat.pa) * qFit(syFit[iCell], cat.pb);
     }
     cat.scale = ntot;
+
+    //---- checks on the numbers
+    std::ostringstream os;
+    if (ntot <= 0) {
+      os << " FATAL N_loose = " << ntot << ": nuisances not defined (fitted as N / N_loose);";
+      fatal = true;
+    }
+    for (int iCell = 0; iCell < 4; iCell++) {
+      std::string cell = std::string(cells[iCell]);
+      double n = cat.n[iCell];
+      if (n < 0) os << " " << cell << " = " << n << " < 0;";
+      else if (n == 0) os << " " << cell << " = 0 (chi2: sigma^2 = 1);";
+      if (cat.E[iCell] < 0) os << " Npp_t" << cell.substr(2) << " = " << cat.E[iCell] << " < 0;";
+      if (cat.E[iCell] > n + 3. * std::sqrt(std::max(n, 1.) + cat.Eerr2[iCell])) {
+        os << " Npp_t" << cell.substr(2) << " = " << cat.E[iCell] << " > " << cell << " = " << n << " by more than 3 sigma;";
+      }
+    }
+    if (!(cat.pa > 0 && cat.pa <= 1)) os << " p(" << l1 << ") = " << cat.pa << " not in (0, 1];";
+    if (!(cat.pb > 0 && cat.pb <= 1)) os << " p(" << l2 << ") = " << cat.pb << " not in (0, 1];";
+    if (os.str().size()) problems.push_back(cat.name + ":" + os.str());
+
     cats.push_back(cat);
   }
+
+  if (cats.size() == 0) {
+    problems.push_back("FATAL no categories in the input");
+    fatal = true;
+  }
+  std::cout << std::endl << " input checks (" << input << "): " << cats.size() << " categories, " << names.size() << " f, ";
+  if (problems.size() == 0) std::cout << "no problematic cases" << std::endl;
+  else {
+    std::cout << problems.size() << " problematic cases:" << std::endl;
+    for (auto& p : problems) std::cout << "   " << (p.find("FATAL") != std::string::npos ? "" : "WARNING ") << p << std::endl;
+  }
+  if (fatal) std::cout << " FATAL problems in the input: fit not run" << std::endl;
+  std::cout << std::endl;
 
   if (js.count("truth") && js["truth"].count("f")) {
     for (auto it = js["truth"]["f"].begin(); it != js["truth"]["f"].end(); ++it) {
       truth["f_" + it.key()] = it.value().get<double>();
     }
   }
+  return !fatal;
 }
 
 
@@ -343,7 +403,7 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
   std::vector<std::string> names;      // f parameters first
   std::vector<Category> cats;
   std::map<std::string, double> truth;
-  readInput(input, names, cats, truth);
+  if (!readInput(input, names, cats, truth)) return;
 
   int nF = names.size();
   int nC = cats.size();
@@ -360,6 +420,7 @@ void fitFakeRates(std::string input = "toy.json", std::string output = "fitResul
   std::cout << "f parameters    = " << nF << std::endl;
   std::cout << "parameters      = " << names.size() << std::endl;
   std::cout << "ndof            = " << ndof << std::endl;
+  if (ndof <= 0) std::cout << "   WARNING ndof = " << ndof << " <= 0: more parameters than measurements" << std::endl;
 
   std::vector<std::string> statList;
   if (stats == "both" || stats == "lik")  statList.push_back("lik");
