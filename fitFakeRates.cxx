@@ -27,7 +27,8 @@
 // so they are independent Poisson = Poisson(N_loose) x multinomial, whose probabilities are
 // the products of the per-leg binomial tight/loose probabilities above.
 //   lik:  -2 ln(L/L_saturated) = 2 sum [mu - n + n ln(n/mu)]
-//   chi2: sum (n - mu)^2 / (max(n, 1) + Npp_err^2)   (Neyman)
+//   chi2: sum (n - mu)^2 / (n + Npp_err^2)   (Neyman)
+// empty cells (Nt = 0) are not allowed (FATAL in the input checks)
 // Npp_err (optional, "Npp_err_t00", ... or old "ewk_err": {"Nt00", ...}): uncertainty on Npp_xy, uncorrelated among cells,
 //   chi2: in quadrature in the denominator;
 //   lik:  additive gaussian nuisance per cell, profiled analytically (no extra fit parameters)
@@ -136,11 +137,11 @@ class FakeNLL : public ROOT::Math::IGradientFunctionMultiDim {
             nll += delta * delta / sigma2;
             mu = muNew;
           }
-          nll += 2. * (mu - n + (n > 0 ? n * std::log(n / mu) : 0.));
+          nll += 2. * (mu - n + n * std::log(n / mu));
           dnll = 2. * (1. - n / mu);
         }
         else {
-          double sigma2 = std::max(n, 1.) + cat.NppErr2[iCell];
+          double sigma2 = n + cat.NppErr2[iCell];
           nll += (n - mu) * (n - mu) / sigma2;
           dnll = -2. * (n - mu) / sigma2;
         }
@@ -291,7 +292,6 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
     }
     cat.iFa = fIndex[l1];
     cat.iFb = fIndex[l2];
-    double ntot = 0.;
     double NppTot = 0.;
     for (int iCell = 0; iCell < 4; iCell++) {
       cat.Nt[iCell] = jc["data"][cells[iCell]].get<double>();
@@ -305,7 +305,6 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
       std::string errKey = "Npp_err_t" + std::string(cells[iCell]).substr(2);
       if (jc.count(errKey)) cat.NppErr2[iCell] = std::pow(jc[errKey].get<double>(), 2);
       else if (jc.count("ewk_err")) cat.NppErr2[iCell] = std::pow(jc["ewk_err"][cells[iCell]].get<double>(), 2);
-      ntot += cat.Nt[iCell];
       NppTot += cat.Npp[iCell];
     }
     // prompt ratios: from the json if given, otherwise from Npp_t itself
@@ -341,14 +340,15 @@ bool readInput(std::string input, std::vector<std::string>& names, std::vector<C
 
     //---- checks on the numbers
     std::ostringstream os;
-    if (ntot <= 0) os << " N_loose = " << ntot << ": no events, category does not constrain anything;";
     for (int iCell = 0; iCell < 4; iCell++) {
       std::string cell = std::string(cells[iCell]);
       double n = cat.Nt[iCell];
-      if (n < 0) os << " " << cell << " = " << n << " < 0;";
-      else if (n == 0) os << " " << cell << " = 0 (chi2: sigma^2 = 1);";
+      if (n <= 0) {
+        os << " FATAL " << cell << " = " << n << " (empty or negative cell);";
+        fatal = true;
+      }
       if (cat.Npp[iCell] < 0) os << " Npp_t" << cell.substr(2) << " = " << cat.Npp[iCell] << " < 0;";
-      if (cat.Npp[iCell] > n + 3. * std::sqrt(std::max(n, 1.) + cat.NppErr2[iCell])) {
+      if (cat.Npp[iCell] > n + 3. * std::sqrt(std::max(n, 0.) + cat.NppErr2[iCell])) {
         os << " Npp_t" << cell.substr(2) << " = " << cat.Npp[iCell] << " > " << cell << " = " << n << " by more than 3 sigma;";
       }
     }
