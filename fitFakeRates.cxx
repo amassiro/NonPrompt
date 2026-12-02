@@ -85,6 +85,23 @@ inline double dqLeg(int tight) { return tight == 1 ? 1. : -1.; }
 
 
 //---- -2lnL or chi2 with analytic gradient
+//
+// how the analytic gradient reaches Minuit2:
+//   - FakeNLL derives from ROOT::Math::IGradientFunctionMultiDim (= IMultiGradFunction), which declares
+//     Gradient, FdF (virtual, with a default implementation) and DoDerivative (pure virtual)
+//   - runFit calls minimizer->SetFunction(fcn): since fcn is an IMultiGradFunction, the overload
+//     Minuit2Minimizer::SetFunction(const IMultiGradFunction&) is chosen (it is decided by the C++ type,
+//     not by the name of the method), which wraps fcn in FCNGradAdapter (an FCNGradientBase)
+//   - Minuit2Minimizer::Minimize: dynamic_cast of the FCN to FCNGradientBase succeeds -> Migrad uses the
+//     analytic gradient, FCNGradAdapter::Gradient calls fcn.Gradient(x, grad) through the base class
+//     (virtual call), i.e. our Gradient -> evalAll. Same for every fit of the profile scans (Migrad)
+//   - Hesse does NOT use it: MnHesse computes the second derivatives (and the gradient) numerically
+//     from the function values only
+//   - if FakeNLL derived only from IMultiGenFunction (DoEval only), Minuit2 would use finite differences,
+//     even with a method called Gradient
+//   (checked in the ROOT 6.24/06 sources: math/minuit2/src/Minuit2Minimizer.cxx, MnHesse.cxx,
+//    inc/Minuit2/FCNGradAdapter.h)
+//
 class FakeNLL : public ROOT::Math::IGradientFunctionMultiDim {
  public:
   // parameters: nF f, then Npf, Nfp, (Nff) per category, then k_ewk (only if ewkUnc > 0)
@@ -173,7 +190,10 @@ class FakeNLL : public ROOT::Math::IGradientFunctionMultiDim {
 
  private:
   double DoEval(const double* x) const { return evalAll(x, 0); }
-  // required by the interface, not used by Minuit2 (it calls Gradient / FdF)
+  // pure virtual in the base class: it must be defined, otherwise FakeNLL is abstract and does not compile.
+  // Not called by Minuit2 (it calls Gradient); it would be called by the default Gradient of the base class,
+  // one coordinate at a time, if Gradient were not overridden here
+  // (FdF is not called by Minuit2 either: kept since it is cheap and consistent)
   double DoDerivative(const double* x, unsigned int icoord) const {
     std::vector<double> grad(_nPar);
     evalAll(x, &grad[0]);
